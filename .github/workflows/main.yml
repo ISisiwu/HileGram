@@ -18,13 +18,17 @@ jobs:
           java-version: '11'
           distribution: 'temurin'
 
-      - name: Accept Android SDK Licenses
-        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-
-      - name: Install NDK and Build Native Libs
+      - name: Install Tools and NDK
         run: |
+          sudo apt-get update && sudo apt-get install -y yasm ninja-build cmake
+          export SKIP_JDK_VERSION_CHECK=1
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;21.4.7075529"
+
+      - name: Build Native Libs (FFmpeg & BoringSSL)
+        run: |
           export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/21.4.7075529
+          export NDK=$ANDROID_NDK_HOME
           export PATH=$PATH:$ANDROID_NDK_HOME
           cd TMessagesProj/jni
           chmod +x *.sh
