@@ -12,38 +12,26 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up JDK 11
-        uses: actions/setup-java@v4
-        with:
-          java-version: '11'
-          distribution: 'temurin'
+      - name: Build Docker Image
+        run: docker build -t hilegram-builder .
 
-      - name: Install Tools and Build Native Libs
+      - name: Compile HileGram APK inside Docker
         run: |
-          sudo apt-get update && sudo apt-get install -y yasm ninja-build cmake
-          export NDK=$(ls -d $ANDROID_HOME/ndk/* | head -n 1)
-          export ANDROID_NDK_HOME=$NDK
-          echo "Using NDK at: $NDK"
-          cd TMessagesProj/jni
-          chmod +x *.sh
-          ./build_ffmpeg_clang.sh
-          ./build_boringssl.sh
-
-      - name: Create API_KEYS and Keystore
-        run: |
-          cat << 'EOF' > API_KEYS
+          docker run --rm -v "$PWD":/home/gradle/src -w /home/gradle/src hilegram-builder bash -c '
+            cat << "EOF" > API_KEYS
           APP_ID = 31997940
           APP_HASH = "2b407ff57f287d72ff4eb7503d05ec04"
           EOF
-          cp API_KEYS ../API_KEYS
-          mkdir -p TMessagesProj/config
-          keytool -genkey -v -keystore TMessagesProj/config/release.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" || true
-
-      - name: Build Debug APK
-        run: |
-          export ANDROID_NDK_HOME=$(ls -d $ANDROID_HOME/ndk/* | head -n 1)
-          chmod +x gradlew
-          ./gradlew assembleAfatDebug --no-daemon --stacktrace
+            cp API_KEYS ../API_KEYS
+            mkdir -p TMessagesProj/config
+            keytool -genkey -v -keystore TMessagesProj/config/release.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" || true
+            cd TMessagesProj/jni
+            chmod +x *.sh
+            ./build_ffmpeg_clang.sh
+            ./build_boringssl.sh
+            cd /home/gradle/src
+            gradle :TMessagesProj_App:assembleAfatDebug --no-daemon
+          '
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
