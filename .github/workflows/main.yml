@@ -21,6 +21,16 @@ jobs:
       - name: Accept Android SDK Licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
+      - name: Install NDK and Build Native Libs
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;21.4.7075529"
+          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/21.4.7075529
+          export PATH=$PATH:$ANDROID_NDK_HOME
+          cd TMessagesProj/jni
+          chmod +x *.sh
+          ./build_ffmpeg_clang.sh
+          ./build_boringssl.sh
+
       - name: Create API_KEYS and Keystore
         run: |
           cat << 'EOF' > API_KEYS
@@ -33,6 +43,7 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/21.4.7075529
           chmod +x gradlew
           ./gradlew assembleAfatDebug --no-daemon --stacktrace
 
