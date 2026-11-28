@@ -18,18 +18,12 @@ jobs:
           java-version: '11'
           distribution: 'temurin'
 
-      - name: Install Tools and NDK
+      - name: Install Tools and Build Native Libs
         run: |
           sudo apt-get update && sudo apt-get install -y yasm ninja-build cmake
-          export SKIP_JDK_VERSION_CHECK=1
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;21.4.7075529"
-
-      - name: Build Native Libs (FFmpeg & BoringSSL)
-        run: |
-          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/21.4.7075529
-          export NDK=$ANDROID_NDK_HOME
-          export PATH=$PATH:$ANDROID_NDK_HOME
+          export NDK=$(ls -d $ANDROID_HOME/ndk/* | head -n 1)
+          export ANDROID_NDK_HOME=$NDK
+          echo "Using NDK at: $NDK"
           cd TMessagesProj/jni
           chmod +x *.sh
           ./build_ffmpeg_clang.sh
@@ -47,7 +41,7 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/21.4.7075529
+          export ANDROID_NDK_HOME=$(ls -d $ANDROID_HOME/ndk/* | head -n 1)
           chmod +x gradlew
           ./gradlew assembleAfatDebug --no-daemon --stacktrace
 
