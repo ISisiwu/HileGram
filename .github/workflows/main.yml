@@ -21,6 +21,15 @@ jobs:
       - name: Accept Android SDK Licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
+      - name: Create API_KEYS and Keystore
+        run: |
+          cat << 'EOF' > ../API_KEYS
+          APP_ID = 31997940
+          APP_HASH = "2b407ff57f287d72ff4eb7503d05ec04"
+          EOF
+          mkdir -p TMessagesProj/config
+          keytool -genkey -v -keystore TMessagesProj/config/release.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" || true
+
       - name: Build Debug APK
         run: |
           chmod +x gradlew
