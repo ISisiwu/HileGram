@@ -12,44 +12,56 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Build Docker Image
-        run: docker build -t hilegram-builder .
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
 
-      - name: Compile HileGram APK inside Docker
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0 ndk;25.2.9519653 cmake;3.22.1'
+
+      - name: Install native build tools
         run: |
-          docker run --rm -v "$PWD":/home/gradle/src -w /home/gradle/src hilegram-builder bash -c '
-            set -e
+          sudo apt-get update
+          sudo apt-get install -y yasm nasm ninja-build pkg-config
 
-            printf "APP_ID = 31997940\nAPP_HASH = \"2b407ff57f287d72ff4eb7503d05ec04\"\n" > API_KEYS
-            cp API_KEYS ../API_KEYS
-            printf "APP_ID=31997940\nAPP_HASH=2b407ff57f287d72ff4eb7503d05ec04\n" >> local.properties
+      - name: Build HileGram APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/25.2.9519653
+          NDK: ${{ env.ANDROID_SDK_ROOT }}/ndk/25.2.9519653
+        run: |
+          set -e
+          printf "APP_ID = 31997940\nAPP_HASH = \"2b407ff57f287d72ff4eb7503d05ec04\"\n" > API_KEYS
+          cp API_KEYS ../API_KEYS
+          printf "APP_ID=31997940\nAPP_HASH=2b407ff57f287d72ff4eb7503d05ec04\n" >> local.properties
 
-            if [ ! -f TMessagesProj/google-services.json ]; then
-              printf "{\"project_info\":{\"project_number\":\"1234567890\",\"project_id\":\"hilegram-dummy\",\"storage_bucket\":\"://appspot.com\"},\"client\":[{\"client_info\":{\"mobilesdk_app_id\":\"1:1234567890:android:1234567890abcdef\",\"android_client_info\":{\"package_name\":\"tw.nekomimi.nekogram\"}},\"api_key\":[{\"current_key\":\"dummy_key\"}]}],\"configuration_version\":\"1\"}\n" > TMessagesProj/google-services.json
-            fi
+          if [ ! -f TMessagesProj/google-services.json ]; then
+            printf "{\"project_info\":{\"project_number\":\"1234567890\",\"project_id\":\"hilegram-dummy\",\"storage_bucket\":\"://appspot.com\"},\"client\":[{\"client_info\":{\"mobilesdk_app_id\":\"1:1234567890:android:1234567890abcdef\",\"android_client_info\":{\"package_name\":\"tw.nekomimi.nekogram\"}},\"api_key\":[{\"current_key\":\"dummy_key\"}]}],\"configuration_version\":\"1\"}\n" > TMessagesProj/google-services.json
+          fi
 
-            mkdir -p TMessagesProj/config
-            keytool -genkey -v -keystore TMessagesProj/config/release.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" || true
+          mkdir -p TMessagesProj/config
+          keytool -genkey -v -keystore TMessagesProj/config/release.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" || true
 
-            if [ -d TMessagesProj/jni ]; then
-              cd TMessagesProj/jni
-              chmod +x *.sh || true
-              [ -f build_ffmpeg_clang.sh ] && ./build_ffmpeg_clang.sh
-              [ -f build_boringssl.sh ] && ./build_boringssl.sh
-              cd /home/gradle/src
-            fi
+          if [ -d TMessagesProj/jni ]; then
+            cd TMessagesProj/jni
+            chmod +x *.sh || true
+            [ -f build_ffmpeg_clang.sh ] && ./build_ffmpeg_clang.sh
+            [ -f build_boringssl.sh ] && ./build_boringssl.sh
+            cd "$GITHUB_WORKSPACE"
+          fi
 
-            chmod +x gradlew
-            if grep -q "TMessagesProj_App" settings.gradle; then
-              ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon
-            else
-              ./gradlew :TMessagesProj:assembleDebug --no-daemon
-            fi
-          '
+          chmod +x gradlew
+          if grep -q "TMessagesProj_App" settings.gradle; then
+            ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon
+          else
+            ./gradlew :TMessagesProj:assembleDebug --no-daemon
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: HileGram-APK
           path: "**/build/outputs/apk/**/*.apk"
-
