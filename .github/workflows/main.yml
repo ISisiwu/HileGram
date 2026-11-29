@@ -80,7 +80,6 @@ jobs:
               fi
             done
 
-            # Копируем внутренние заголовки FFmpeg (libavformat, libavcodec, libavutil и config.h)
             if [ -d ffmpeg ]; then
               for dir in libavformat libavcodec libavutil; do
                 if [ -d "ffmpeg/$dir" ]; then
@@ -89,7 +88,6 @@ jobs:
                   done
                 fi
               done
-              # Копируем config.h в include, чтобы работали #if HAVE_UNISTD_H
               for arch_dir in ffmpeg/build/*; do
                 if [ -d "$arch_dir/include" ]; then
                   [ -f "$arch_dir/config.h" ] && cp -f "$arch_dir/config.h" "$arch_dir/include/config.h" || true
@@ -98,9 +96,10 @@ jobs:
               done
             fi
 
-            # Чиним конфликт ключевого слова C++ 'class' внутри сишного isom.h в gifvideo.cpp
+            # Фикс C++17 совместимости для старых заголовков FFmpeg в gifvideo.cpp
             if [ -f gifvideo.cpp ] && ! grep -q "av_class" gifvideo.cpp; then
-              sed -i 's|#include <libavformat/isom.h>|#include "config.h"\n#define class av_class\n#include <libavformat/isom.h>\n#undef class|' gifvideo.cpp
+              sed -i 's|#include <libavformat/isom.h>|#include "config.h"\ntypedef unsigned SUINT;\n#define register\n#define class av_class\n#include <libavformat/isom.h>\n#undef class|' gifvideo.cpp
+              sed -i 's|#include <libavcodec/golomb.h>|#include <libavcodec/golomb.h>\n#undef register|' gifvideo.cpp
             fi
 
             cd "$GITHUB_WORKSPACE"
@@ -118,4 +117,3 @@ jobs:
         with:
           name: HileGram-APK
           path: "**/build/outputs/apk/**/*.apk"
-
