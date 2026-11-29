@@ -41,6 +41,7 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/21.4.7075529
           NDK: ${{ env.ANDROID_SDK_ROOT }}/ndk/21.4.7075529
+          NINJA_PATH: ${{ env.ANDROID_SDK_ROOT }}/cmake/3.22.1/bin
         run: |
           set -e
           git submodule update --init --recursive || true
@@ -69,10 +70,8 @@ jobs:
           }
           EOF
 
-          # Запускаем ВСЕ скрипты сборки библиотек в jni (ffmpeg, boringssl, libvpx и др.)
           if [ -d TMessagesProj/jni ]; then
             cd TMessagesProj/jni
-            ls -la
             chmod +x *.sh || true
             for script in build_*.sh; do
               if [ -f "$script" ]; then
