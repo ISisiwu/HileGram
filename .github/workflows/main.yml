@@ -43,11 +43,12 @@ jobs:
           NDK: ${{ env.ANDROID_SDK_ROOT }}/ndk/21.4.7075529
         run: |
           set -e
+          git submodule update --init --recursive || true
+
           printf "APP_ID = 31997940\nAPP_HASH = 2b407ff57f287d72ff4eb7503d05ec04\n" > API_KEYS
           cp API_KEYS ../API_KEYS
           printf "APP_ID=31997940\nAPP_HASH=2b407ff57f287d72ff4eb7503d05ec04\n" >> local.properties
 
-          # Автоматически чиним кавычки в BuildVars.java (строка 27)
           sed -i 's/public static String APP_HASH =.*/public static String APP_HASH = "2b407ff57f287d72ff4eb7503d05ec04";/' TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
 
           if [ ! -f TMessagesProj/google-services.json ]; then
@@ -68,11 +69,17 @@ jobs:
           }
           EOF
 
+          # Запускаем ВСЕ скрипты сборки библиотек в jni (ffmpeg, boringssl, libvpx и др.)
           if [ -d TMessagesProj/jni ]; then
             cd TMessagesProj/jni
+            ls -la
             chmod +x *.sh || true
-            [ -f build_ffmpeg_clang.sh ] && ./build_ffmpeg_clang.sh
-            [ -f build_boringssl.sh ] && ./build_boringssl.sh
+            for script in build_*.sh; do
+              if [ -f "$script" ]; then
+                echo "=== Running $script ==="
+                ./"$script"
+              fi
+            done
             cd "$GITHUB_WORKSPACE"
           fi
 
@@ -88,4 +95,3 @@ jobs:
         with:
           name: HileGram-APK
           path: "**/build/outputs/apk/**/*.apk"
-
