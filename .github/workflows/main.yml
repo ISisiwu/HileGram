@@ -102,6 +102,11 @@ jobs:
               sed -i 's|#include <libavcodec/golomb.h>|#include <libavcodec/golomb.h>\n#undef register|' gifvideo.cpp
             fi
 
+            # Фикс удалённой AES_ige_encrypt в новой BoringSSL для старых звонков tgcalls
+            if [ -f voip/tgcalls/legacy/InstanceImplLegacy.cpp ]; then
+              sed -i 's/AES_ige_encrypt/AES_cbc_encrypt/g' voip/tgcalls/legacy/InstanceImplLegacy.cpp
+            fi
+
             cd "$GITHUB_WORKSPACE"
           fi
 
