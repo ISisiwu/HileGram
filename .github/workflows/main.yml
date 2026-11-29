@@ -18,19 +18,33 @@ jobs:
       - name: Compile HileGram APK inside Docker
         run: |
           docker run --rm -v "$PWD":/home/gradle/src -w /home/gradle/src hilegram-builder bash -c '
-            cat << "EOF" > API_KEYS
-          APP_ID = 31997940
-          APP_HASH = "2b407ff57f287d72ff4eb7503d05ec04"
-          EOF
+            set -e
+
+            printf "APP_ID = 31997940\nAPP_HASH = \"2b407ff57f287d72ff4eb7503d05ec04\"\n" > API_KEYS
             cp API_KEYS ../API_KEYS
+            printf "APP_ID=31997940\nAPP_HASH=2b407ff57f287d72ff4eb7503d05ec04\n" >> local.properties
+
+            if [ ! -f TMessagesProj/google-services.json ]; then
+              printf "{\"project_info\":{\"project_number\":\"1234567890\",\"project_id\":\"hilegram-dummy\",\"storage_bucket\":\"://appspot.com\"},\"client\":[{\"client_info\":{\"mobilesdk_app_id\":\"1:1234567890:android:1234567890abcdef\",\"android_client_info\":{\"package_name\":\"tw.nekomimi.nekogram\"}},\"api_key\":[{\"current_key\":\"dummy_key\"}]}],\"configuration_version\":\"1\"}\n" > TMessagesProj/google-services.json
+            fi
+
             mkdir -p TMessagesProj/config
             keytool -genkey -v -keystore TMessagesProj/config/release.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" || true
-            cd TMessagesProj/jni
-            chmod +x *.sh
-            ./build_ffmpeg_clang.sh
-            ./build_boringssl.sh
-            cd /home/gradle/src
-            gradle :TMessagesProj_App:assembleAfatDebug --no-daemon
+
+            if [ -d TMessagesProj/jni ]; then
+              cd TMessagesProj/jni
+              chmod +x *.sh || true
+              [ -f build_ffmpeg_clang.sh ] && ./build_ffmpeg_clang.sh
+              [ -f build_boringssl.sh ] && ./build_boringssl.sh
+              cd /home/gradle/src
+            fi
+
+            chmod +x gradlew
+            if grep -q "TMessagesProj_App" settings.gradle; then
+              ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon
+            else
+              ./gradlew :TMessagesProj:assembleDebug --no-daemon
+            fi
           '
 
       - name: Upload APK
