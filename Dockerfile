@@ -1,31 +1,42 @@
-FROM gradle:7.0.2-jdk11
+FROM gradle:7.6.4-jdk17
 
-ENV ANDROID_SDK_URL https://google.com
-ENV ANDROID_API_LEVEL android-33
-ENV ANDROID_BUILD_TOOLS_VERSION 33.0.0
-ENV ANDROID_HOME /usr/local/android-sdk-linux
-ENV ANDROID_NDK_VERSION 21.4.7075529
-ENV ANDROID_VERSION 33
-ENV ANDROID_NDK_HOME ${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}/
-ENV PATH ${PATH}:${ANDROID_HOME}/tools:${ANDROID_HOME}/platform-tools
+ENV ANDROID_HOME=/usr/local/android-sdk-linux
+ENV ANDROID_SDK_ROOT=/usr/local/android-sdk-linux
+ENV ANDROID_SDK_URL=https://google.com
+ENV PATH=${PATH}:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools
 
-RUN mkdir -p "${ANDROID_HOME}" .android && \
-    cd "${ANDROID_HOME}" && \
-    curl -o sdk.zip $ANDROID_SDK_URL && \
-    unzip sdk.zip && \
+USER root
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    unzip \
+    git \
+    build-essential \
+    yasm \
+    nasm \
+    ninja-build \
+    pkg-config \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" && \
+    cd "${ANDROID_HOME}/cmdline-tools" && \
+    curl -fSL -o sdk.zip "${ANDROID_SDK_URL}" && \
+    unzip -q sdk.zip && \
+    mv cmdline-tools latest && \
     rm sdk.zip
 
-RUN yes | ${ANDROID_HOME}/cmdline-tools/bin/sdkmanager --sdk_root=$ANDROID_HOME --licenses
-RUN ${ANDROID_HOME}/cmdline-tools/bin/sdkmanager --sdk_root=$ANDROID_HOME --update
-RUN ${ANDROID_HOME}/cmdline-tools/bin/sdkmanager --sdk_root=$ANDROID_HOME "build-tools;30.0.3" \
-    "build-tools;${ANDROID_BUILD_TOOLS_VERSION}" \
-    "platforms;android-${ANDROID_VERSION}" \
+RUN yes | sdkmanager --licenses && \
+    sdkmanager --install \
     "platform-tools" \
-    "ndk;$ANDROID_NDK_VERSION"
+    "platforms;android-34" \
+    "build-tools;34.0.0" \
+    "ndk;25.2.9519653" \
+    "cmake;3.22.1"
 
-RUN cp $ANDROID_HOME/build-tools/30.0.3/dx $ANDROID_HOME/build-tools/33.0.0/dx
-RUN cp $ANDROID_HOME/build-tools/30.0.3/lib/dx.jar $ANDROID_HOME/build-tools/33.0.0/lib/dx.jar
-ENV PATH ${ANDROID_NDK_HOME}:$PATH
-ENV PATH ${ANDROID_NDK_HOME}/prebuilt/linux-x86_64/bin/:$PATH
+ENV ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/25.2.9519653
+ENV NDK=${ANDROID_HOME}/ndk/25.2.9519653
 
-RUN apt-get update && apt-get install -y yasm ninja-build cmake
+RUN chown -R gradle:gradle ${ANDROID_HOME}
+
+WORKDIR /home/gradle/src
