@@ -79,8 +79,11 @@ jobs:
                 ./"$script"
               fi
             done
-            # Копируем внутренние заголовки FFmpeg (isom.h и др.) в папки include для gifvideo.cpp
+            # Гарантированно раскладываем все внутренние заголовки FFmpeg (isom.h и др.) по всем include-путям
             if [ -d ffmpeg/libavformat ]; then
+              ln -sfn "$(pwd)/ffmpeg/libavformat" "$(pwd)/libavformat"
+              mkdir -p ffmpeg/include/libavformat
+              cp -rn ffmpeg/libavformat/*.h ffmpeg/include/libavformat/ || true
               for inc in ffmpeg/build/*/include/libavformat; do
                 [ -d "$inc" ] && cp -rn ffmpeg/libavformat/*.h "$inc/" || true
               done
