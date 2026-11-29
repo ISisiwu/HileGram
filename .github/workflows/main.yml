@@ -41,7 +41,7 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/21.4.7075529
           NDK: ${{ env.ANDROID_SDK_ROOT }}/ndk/21.4.7075529
-          NINJA_PATH: ${{ env.ANDROID_SDK_ROOT }}/cmake/3.22.1/bin
+          NINJA_PATH: /usr/bin/ninja
         run: |
           set -e
           git submodule update --init --recursive || true
