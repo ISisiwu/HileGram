@@ -101,7 +101,6 @@ jobs:
               sed -i 's|#include <libavcodec/golomb.h>|#include <libavcodec/golomb.h>\n#undef register|' gifvideo.cpp
             fi
 
-            # Возвращаем AES_ige_encrypt в InstanceImplLegacy.cpp (если меняли) и добавляем полноценную AES_ige_encrypt в BoringSSL aes.h
             if [ -f voip/tgcalls/legacy/InstanceImplLegacy.cpp ]; then
               sed -i 's/AES_cbc_encrypt/AES_ige_encrypt/g' voip/tgcalls/legacy/InstanceImplLegacy.cpp
             fi
@@ -116,7 +115,7 @@ jobs:
           #include <string.h>
           static inline void AES_ige_encrypt(const unsigned char *in, unsigned char *out, size_t length, const AES_KEY *key, unsigned char *ivec, const int enc) {
               size_t n;
-              unsigned char iv[16], iv2[16], tmp[16];
+              unsigned char iv, iv2, tmp;
               memcpy(iv, ivec, 16);
               memcpy(iv2, ivec + 16, 16);
               if (enc == AES_ENCRYPT) {
@@ -152,6 +151,11 @@ jobs:
               fi
             done
 
+            # Разрешаем дубликаты ff_zigzag_direct / ff_zigzag_scan при линковке libavcodec.a и gifvideo.cpp
+            if [ -f CMakeLists.txt ] && ! grep -q "allow-multiple-definition" CMakeLists.txt; then
+              printf "\nset(CMAKE_SHARED_LINKER_FLAGS \"\${CMAKE_SHARED_LINKER_FLAGS} -Wl,--allow-multiple-definition\")\n" >> CMakeLists.txt
+            fi
+
             cd "$GITHUB_WORKSPACE"
           fi
 
@@ -167,4 +171,3 @@ jobs:
         with:
           name: HileGram-APK
           path: "**/build/outputs/apk/**/*.apk"
-
