@@ -79,15 +79,30 @@ jobs:
                 ./"$script"
               fi
             done
-            # Гарантированно раскладываем все внутренние заголовки FFmpeg (isom.h и др.) по всем include-путям
-            if [ -d ffmpeg/libavformat ]; then
-              ln -sfn "$(pwd)/ffmpeg/libavformat" "$(pwd)/libavformat"
-              mkdir -p ffmpeg/include/libavformat
-              cp -rn ffmpeg/libavformat/*.h ffmpeg/include/libavformat/ || true
-              for inc in ffmpeg/build/*/include/libavformat; do
-                [ -d "$inc" ] && cp -rn ffmpeg/libavformat/*.h "$inc/" || true
+
+            # Копируем внутренние заголовки FFmpeg (libavformat, libavcodec, libavutil и config.h)
+            if [ -d ffmpeg ]; then
+              for dir in libavformat libavcodec libavutil; do
+                if [ -d "ffmpeg/$dir" ]; then
+                  for inc in ffmpeg/build/*/include/$dir; do
+                    [ -d "$inc" ] && cp -rn "ffmpeg/$dir/"*.h "$inc/" || true
+                  done
+                fi
+              done
+              # Копируем config.h в include, чтобы работали #if HAVE_UNISTD_H
+              for arch_dir in ffmpeg/build/*; do
+                if [ -d "$arch_dir/include" ]; then
+                  [ -f "$arch_dir/config.h" ] && cp -f "$arch_dir/config.h" "$arch_dir/include/config.h" || true
+                  [ -f "ffmpeg/config.h" ] && cp -rn "ffmpeg/config.h" "$arch_dir/include/config.h" || true
+                fi
               done
             fi
+
+            # Чиним конфликт ключевого слова C++ 'class' внутри сишного isom.h в gifvideo.cpp
+            if [ -f gifvideo.cpp ] && ! grep -q "av_class" gifvideo.cpp; then
+              sed -i 's|#include <libavformat/isom.h>|#include "config.h"\n#define class av_class\n#include <libavformat/isom.h>\n#undef class|' gifvideo.cpp
+            fi
+
             cd "$GITHUB_WORKSPACE"
           fi
 
@@ -103,3 +118,4 @@ jobs:
         with:
           name: HileGram-APK
           path: "**/build/outputs/apk/**/*.apk"
+
