@@ -96,16 +96,61 @@ jobs:
               done
             fi
 
-            # Фикс C++17 совместимости для старых заголовков FFmpeg в gifvideo.cpp
             if [ -f gifvideo.cpp ] && ! grep -q "av_class" gifvideo.cpp; then
               sed -i 's|#include <libavformat/isom.h>|#include "config.h"\ntypedef unsigned SUINT;\n#define register\n#define class av_class\n#include <libavformat/isom.h>\n#undef class|' gifvideo.cpp
               sed -i 's|#include <libavcodec/golomb.h>|#include <libavcodec/golomb.h>\n#undef register|' gifvideo.cpp
             fi
 
-            # Фикс удалённой AES_ige_encrypt в новой BoringSSL для старых звонков tgcalls
+            # Возвращаем AES_ige_encrypt в InstanceImplLegacy.cpp (если меняли) и добавляем полноценную AES_ige_encrypt в BoringSSL aes.h
             if [ -f voip/tgcalls/legacy/InstanceImplLegacy.cpp ]; then
-              sed -i 's/AES_ige_encrypt/AES_cbc_encrypt/g' voip/tgcalls/legacy/InstanceImplLegacy.cpp
+              sed -i 's/AES_cbc_encrypt/AES_ige_encrypt/g' voip/tgcalls/legacy/InstanceImplLegacy.cpp
             fi
+
+            for aes_h in boringssl/include/openssl/aes.h boringssl/build/*/include/openssl/aes.h; do
+              if [ -f "$aes_h" ] && ! grep -q "AES_ige_encrypt" "$aes_h"; then
+                python3 -c '
+          path = "'"$aes_h"'"
+          with open(path, "r") as f:
+              txt = f.read()
+          ige = """
+          #include <string.h>
+          static inline void AES_ige_encrypt(const unsigned char *in, unsigned char *out, size_t length, const AES_KEY *key, unsigned char *ivec, const int enc) {
+              size_t n;
+              unsigned char iv[16], iv2[16], tmp[16];
+              memcpy(iv, ivec, 16);
+              memcpy(iv2, ivec + 16, 16);
+              if (enc == AES_ENCRYPT) {
+                  for (n = 0; n < length; n += 16) {
+                      for (int i = 0; i < 16; ++i) tmp[i] = in[n + i] ^ iv[i];
+                      AES_encrypt(tmp, out + n, key);
+                      for (int i = 0; i < 16; ++i) out[n + i] ^= iv2[i];
+                      memcpy(iv, out + n, 16);
+                      memcpy(iv2, in + n, 16);
+                  }
+              } else {
+                  for (n = 0; n < length; n += 16) {
+                      memcpy(tmp, in + n, 16);
+                      for (int i = 0; i < 16; ++i) out[n + i] = in[n + i] ^ iv2[i];
+                      AES_decrypt(out + n, out + n, key);
+                      for (int i = 0; i < 16; ++i) out[n + i] ^= iv[i];
+                      memcpy(iv2, out + n, 16);
+                      memcpy(iv, tmp, 16);
+                  }
+              }
+              memcpy(ivec, iv, 16);
+              memcpy(ivec + 16, iv2, 16);
+          }
+          """
+          if "#if defined(__cplusplus)" in txt:
+              idx = txt.rfind("#if defined(__cplusplus)")
+              txt = txt[:idx] + ige + "\n" + txt[idx:]
+          else:
+              txt += ige
+          with open(path, "w") as f:
+              f.write(txt)
+          '
+              fi
+            done
 
             cd "$GITHUB_WORKSPACE"
           fi
@@ -122,3 +167,4 @@ jobs:
         with:
           name: HileGram-APK
           path: "**/build/outputs/apk/**/*.apk"
+
