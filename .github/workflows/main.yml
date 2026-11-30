@@ -19,10 +19,7 @@ jobs:
       - name: Install apktool and Android build-tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl unzip python3 apksigner zipalign
-          sudo curl -fL "https://githubusercontent.com" -o /usr/local/bin/apktool
-          sudo curl -fL "https://github.com" -o /usr/local/bin/apktool.jar
-          sudo chmod +x /usr/local/bin/apktool
+          sudo apt-get install -y apktool apksigner zipalign python3
           apktool --version
 
       - name: Download Base Telegram/Nagram APK
