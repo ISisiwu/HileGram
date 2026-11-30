@@ -115,7 +115,9 @@ jobs:
           #include <string.h>
           static inline void AES_ige_encrypt(const unsigned char *in, unsigned char *out, size_t length, const AES_KEY *key, unsigned char *ivec, const int enc) {
               size_t n;
-              unsigned char iv, iv2, tmp;
+              unsigned char iv[16];
+              unsigned char iv2[16];
+              unsigned char tmp[16];
               memcpy(iv, ivec, 16);
               memcpy(iv2, ivec + 16, 16);
               if (enc == AES_ENCRYPT) {
@@ -151,7 +153,6 @@ jobs:
               fi
             done
 
-            # Разрешаем дубликаты ff_zigzag_direct / ff_zigzag_scan при линковке libavcodec.a и gifvideo.cpp
             if [ -f CMakeLists.txt ] && ! grep -q "allow-multiple-definition" CMakeLists.txt; then
               printf "\nset(CMAKE_SHARED_LINKER_FLAGS \"\${CMAKE_SHARED_LINKER_FLAGS} -Wl,--allow-multiple-definition\")\n" >> CMakeLists.txt
             fi
