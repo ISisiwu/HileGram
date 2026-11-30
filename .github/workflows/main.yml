@@ -19,29 +19,46 @@ jobs:
       - name: Install apktool and Android build-tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y wget unzip python3 apksigner zipalign
-          wget -q https://githubusercontent.com -O /usr/local/bin/apktool
-          wget -q https://bitbucket.org -O /usr/local/bin/apktool.jar
+          sudo apt-get install -y curl unzip python3 apksigner zipalign
+          sudo curl -fL "https://githubusercontent.com" -o /usr/local/bin/apktool
+          sudo curl -fL "https://github.com" -o /usr/local/bin/apktool.jar
           sudo chmod +x /usr/local/bin/apktool
+          apktool --version
 
-      - name: Download Base Nekogram APK
+      - name: Download Base Telegram/Nagram APK
         run: |
           python3 - << 'PYEOF'
           import urllib.request, json
 
-          url = "https://github.com"
-          req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-          data = json.loads(urllib.request.urlopen(req).read().decode())
+          repos = [
+              "NextAlone/Nagram",
+              "Telegram-FOSS-Team/Telegram-FOSS",
+              "DrKLO/Telegram"
+          ]
           apk_url = None
-          for asset in data.get("assets", []):
-              name = asset["name"].lower()
-              if name.endswith(".apk") and ("arm64" in name or "universal" in name or "nekogram" in name):
-                  apk_url = asset["browser_download_url"]
-                  if "arm64" in name:
+          for repo in repos:
+              try:
+                  url = f"https://github.com{repo}/releases/latest"
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  data = json.loads(urllib.request.urlopen(req).read().decode())
+                  for asset in data.get("assets", []):
+                      name = asset["name"].lower()
+                      if name.endswith(".apk") and ("arm64" in name or "universal" in name or "foss" in name):
+                          apk_url = asset["browser_download_url"]
+                          if "arm64" in name:
+                              break
+                  if apk_url:
                       break
-          print("Downloading:", apk_url)
+              except Exception as e:
+                  print("Skip", repo, e)
+
+          if not apk_url:
+              apk_url = "https://f-droid.org"
+
+          print("Downloading base APK from:", apk_url)
           urllib.request.urlretrieve(apk_url, "base.apk")
           PYEOF
+          ls -lh base.apk
 
       - name: Patch HileGram Server, RSA Key & Branding
         run: |
@@ -63,16 +80,14 @@ jobs:
               "-----END RSA PUBLIC KEY-----"
           ).encode("ascii")
 
-          # 1. Меняем название приложения на HileGram в strings.xml
           for xml_path in glob.glob("decoded/res/**/strings.xml", recursive=True):
               with open(xml_path, "r", encoding="utf-8", errors="ignore") as f:
                   txt = f.read()
-              txt2 = txt.replace(">Nekogram<", ">HileGram<").replace(">Telegram<", ">HileGram<")
+              txt2 = txt.replace(">Nagram<", ">HileGram<").replace(">Nekogram<", ">HileGram<").replace(">Telegram<", ">HileGram<").replace(">Telegram FOSS<", ">HileGram<")
               if txt2 != txt:
                   with open(xml_path, "w", encoding="utf-8") as f:
                       f.write(txt2)
 
-          # 2. Подменяем сервер на bore.pub:48917 в smali (ConnectionsManager)
           patched_smali = 0
           for smali_path in glob.glob("decoded/smali*/**/ConnectionsManager.smali", recursive=True):
               with open(smali_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -86,7 +101,6 @@ jobs:
                   patched_smali += 1
                   print("Patched smali:", smali_path)
 
-          # 3. Подменяем публичный RSA-ключ в libtmessages*.so
           patched_so = 0
           for so_path in glob.glob("decoded/lib/**/libtmessages*.so", recursive=True):
               with open(so_path, "rb") as f:
@@ -119,4 +133,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: HileGram-APK
-          path: HileGram.apk   
+          path: HileGram.apk
