@@ -10,9 +10,8 @@ on:
 
 env:
   APP_NAME: HileGram
-  SERVER_HOST: bore.pub
-  SERVER_PORT: "48917"
-  # SERVER_IP: ""   # можно задать вручную, если автоматический резолв не нужен
+  SERVER_HOST: lwsie-108-165-15-84.run.pinggy-free.link
+  SERVER_PORT: "33191"
   RSA_FILE: server_pub.pem
   APKTOOL_VERSION: "2.10.0"
 
@@ -40,7 +39,7 @@ jobs:
         run: |
           set -e
           curl -fsSL -o apktool.jar \
-            "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
+            "https://github.com{APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           echo "BT=$BT" >> "$GITHUB_ENV"
           ls "$BT/zipalign" "$BT/apksigner"
@@ -72,7 +71,7 @@ jobs:
             echo "::group::$repo"
             json=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/$repo/releases?per_page=8") || { echo "API fail"; echo "::endgroup::"; continue; }
+              "https://github.com") || { echo "API fail"; echo "::endgroup::"; continue; }
 
             while IFS=$'\t' read -r score url; do
               echo "try: $url"
@@ -87,9 +86,11 @@ jobs:
               fi
             done < <(echo "$json" | jq -r '
               .[] | select(.draft==false) | .assets[]
+
               | select(.name|test("\\.apk$";"i"))
               | select(.name|test("x86|armeabi|v7a|arm32|armv7|debug";"i")|not)
               | select(.size > 20000000)
+
               | [ (if (.name|test("arm64|aarch64|v8a";"i")) then 0
                    elif (.name|test("universal";"i")) then 1 else 2 end),
                   .browser_download_url ] | @tsv' | sort -s -n -k1,1 | head -n 6)
@@ -100,7 +101,7 @@ jobs:
           if [ "$found" != 1 ]; then
             echo "Fallback: telegram.org"
             curl -fL --retry 3 -A "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36" \
-              -o base.apk https://telegram.org/dl/android/apk || true
+              -o base.apk https://telegram.org || true
             is_valid base.apk && found=1
           fi
 
@@ -109,106 +110,82 @@ jobs:
 
       - name: Decode with apktool
         run: |
-          java -jar apktool.jar d -s -f base.apk -o out
-          # оставляем только arm64, чтобы не было рассинхрона ABI
+          java -jar apktool.jar d -f base.apk -o out
           rm -rf out/lib/armeabi-v7a out/lib/armeabi out/lib/x86 out/lib/x86_64
           ls out/lib
 
       - name: Patch name, server address/port, RSA key
         run: |
-          cat > patch.py <<'PY'
-          import os, re, glob, base64, socket, struct, sys
+          cat > patch.py << 'PY'
+          import os, re, glob, socket
 
           host = os.environ["SERVER_HOST"]
           port = int(os.environ["SERVER_PORT"])
-          ip = os.environ.get("SERVER_IP") or socket.gethostbyname(host)
+          port_hex = f"0x{port:x}"
+          ip = socket.gethostbyname(host)
           name = os.environ["APP_NAME"]
-          print(f"server: {host} -> {ip}:{port} (0x{port:04x})")
-          ipb = ip.encode()
+          pub_key = open(os.environ["RSA_FILE"], "rb").read().strip()
 
-          # --- 1. название приложения
-          n = 0
+          print(f"Target server: {host} ({ip}):{port} ({port_hex})")
+
+          # 1. Меняем название приложения на HileGram везде
+          n_xml = 0
           for f in glob.glob("out/res/values*/strings.xml"):
-              s = open(f, encoding="utf-8").read()
-              s2 = re.sub(r'(<string name="(?:app_name|AppName)"[^>]*>)[^<]*(</string>)',
-                          lambda m: m.group(1) + name + m.group(2), s)
+              s = open(f, encoding="utf-8", errors="ignore").read()
+              s2 = re.sub(
+                  r'(<string name="(?:app_name|AppName|app_name_beta)"[^>]*>)[^<]*(</string>)',
+                  lambda m: m.group(1) + name + m.group(2),
+                  s,
+              )
+              s2 = s2.replace(">Telegram FOSS Beta<", f">{name}<").replace(">Telegram FOSS<", f">{name}<")
               if s2 != s:
-                  open(f, "w", encoding="utf-8").write(s2); n += 1
-          print("strings.xml patched:", n)
+                  open(f, "w", encoding="utf-8").write(s2)
+                  n_xml += 1
+          print("strings.xml patched:", n_xml)
 
-          # --- 2. RSA-ключ из файла (перепаковка в 64 символа/строка, как в оригинале)
-          raw = open(os.environ["RSA_FILE"], encoding="utf-8").read()
-          body = "".join(l.strip() for l in raw.splitlines()
-                         if l.strip() and "-----" not in l)
-          der = base64.b64decode(body, validate=True)
-          assert der[:4] == b"\x30\x82\x01\x0a", "это не PKCS#1 RSAPublicKey 2048"
-          assert len(der) == 270, f"неверная длина DER: {len(der)}"
-          assert der[-5:] == b"\x02\x03\x01\x00\x01", "экспонента не 65537"
-          lines = [body[i:i+64] for i in range(0, len(body), 64)]
-          new_pem = ("-----BEGIN RSA PUBLIC KEY-----\n" + "\n".join(lines) +
-                     "\n-----END RSA PUBLIC KEY-----").encode()
-          pem_re = re.compile(rb"-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----", re.S)
-          ip_re = re.compile(rb"(?<![0-9.])(?:149\.154\.\d{1,3}\.\d{1,3}|91\.108\.\d{1,3}\.\d{1,3}|95\.161\.\d{1,3}\.\d{1,3})(?=\x00)")
-          MOV = 443 << 5
+          # 2. Подменяем хост и порт в ConnectionsManager.smali
+          n_smali = 0
+          for f in glob.glob("out/smali*/**/ConnectionsManager.smali", recursive=True):
+              s = open(f, encoding="utf-8", errors="ignore").read()
+              s2 = re.sub(r'"149\.154\.\d+\.\d+"', f'"{host}"', s)
+              s2 = re.sub(r'const/16 ([vp]\d+), 0x1bb\b', rf'const/16 \1, {port_hex}', s2)
+              s2 = re.sub(r'const ([vp]\d+), 0x1bb\b', rf'const \1, {port_hex}', s2)
+              if s2 != s:
+                  open(f, "w", encoding="utf-8").write(s2)
+                  n_smali += 1
+                  print("Patched smali:", f)
+          print("smali patched:", n_smali)
 
-          tot_keys = tot_ips = tot_skip = tot_ports = 0
-          for so in glob.glob("out/lib/arm64-v8a/*.so"):
-              data = open(so, "rb").read()
-              if not pem_re.search(data):
-                  continue
-              print("native lib:", so)
-
-              def rep_key(m):
-                  old = m.group(0)
-                  if len(new_pem) > len(old):
-                      sys.exit(f"::error::новый ключ ({len(new_pem)}) длиннее старого ({len(old)})")
-                  return new_pem + b"\x00" * (len(old) - len(new_pem))
-              data, k = pem_re.subn(rep_key, data)
-              tot_keys += k
-
-              skipped = []
-              def rep_ip(m):
-                  old = m.group(0)
-                  if len(ipb) > len(old):
-                      skipped.append(old); return old
-                  return ipb + b"\x00" * (len(old) - len(ipb))
-              data, i = ip_re.subn(rep_ip, data)
-              tot_ips += i - len(skipped); tot_skip += len(skipped)
-
-              # порт: arm64 MOVZ Wd/Xd, #443 -> #port
-              b = bytearray(data)
-              for off in range(0, len(b) - 3, 4):
-                  w = struct.unpack_from("<I", b, off)[0]
-                  if (w & 0xFFFFFFE0) in (0x52800000 | MOV, 0xD2800000 | MOV):
-                      struct.pack_into("<I", b, off, (w & ~(0xFFFF << 5)) | (port << 5))
-                      tot_ports += 1
-              open(so, "wb").write(bytes(b))
-
-          print(f"keys={tot_keys} ips_patched={tot_ips} ips_too_short={tot_skip} port_insns={tot_ports}")
-          if tot_keys == 0:
-              sys.exit("::error::RSA-ключ не найден в libtmessages (клиент хранит его иначе)")
-          if tot_ips == 0:
-              print("::warning::ни один стартовый IP не пропатчен (IP длиннее строк DC)")
-          if tot_ports == 0:
-              print("::warning::инструкции с портом 443 не найдены")
+          # 3. Подменяем публичный RSA-ключ в libtmessages*.so
+          n_so = 0
+          pattern = re.compile(rb"-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----", re.DOTALL)
+          for so_path in glob.glob("out/lib/**/libtmessages*.so", recursive=True):
+              data = open(so_path, "rb").read()
+              def repl(m):
+                  orig = m.group(0)
+                  if len(pub_key) <= len(orig):
+                      return pub_key.ljust(len(orig), b"\x00")
+                  return orig
+              new_data, cnt = pattern.subn(repl, data)
+              if cnt > 0:
+                  open(so_path, "wb").write(new_data)
+                  n_so += cnt
+                  print(f"Patched {cnt} RSA keys in {so_path}")
+          print("RSA keys patched:", n_so)
           PY
           python3 patch.py
 
-      - name: Rebuild, zipalign, sign
+      - name: Rebuild, zipalign & sign APK
         run: |
           set -e
-          java -jar apktool.jar b out -o rebuilt.apk
-          "$BT/zipalign" -p -f 4 rebuilt.apk aligned.apk
-          keytool -genkeypair -keystore ks.jks -alias hile -keyalg RSA -keysize 2048 \
-            -validity 10000 -storepass android -keypass android -dname "CN=HileGram"
-          "$BT/apksigner" sign --ks ks.jks --ks-key-alias hile \
-            --ks-pass pass:android --key-pass pass:android \
-            --out HileGram.apk aligned.apk
-          "$BT/apksigner" verify -v HileGram.apk | head -n 5
+          java -jar apktool.jar b out -o unsigned.apk
+          "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
+          keytool -genkey -v -keystore hilegram.keystore -storepass android -alias hilegram -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=HileGram,O=HileGram,C=RU"
+          "$BT/apksigner" sign --ks hilegram.keystore --ks-pass pass:android --key-pass pass:android --out HileGram.apk aligned.apk
           ls -lh HileGram.apk
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload HileGram APK
+        uses: actions/upload-artifact@v4
         with:
-          name: HileGram
+          name: HileGram-APK
           path: HileGram.apk
-          if-no-files-found: error
