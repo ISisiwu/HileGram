@@ -72,7 +72,7 @@ jobs:
             echo "::group::$repo"
             json=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
-              "https://github.com") || { echo "API fail"; echo "::endgroup::"; continue; }
+              "https://github.com" || { echo "API fail"; echo "::endgroup::"; continue; }
 
             while IFS=$'\t' read -r score url; do
               echo "try: $url"
