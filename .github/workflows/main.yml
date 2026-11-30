@@ -1,109 +1,112 @@
-name: Build HileGram APK (Fast)
+name: Build HileGram
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      APP_NAME: HileGram
+      SERVER_HOST: bore.pub
+      SERVER_PORT: "48917"
+      GH_TOKEN: ${{ github.token }}
+      REPOS: "Telegram-FOSS-Team/Telegram-FOSS NagramX/Nagram Cherrygram/Cherrygram"
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      - name: Install apktool and Android build-tools
+      - name: Install tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apktool apksigner zipalign python3 curl file
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apktool apksigner zipalign unzip jq curl openssl openjdk-17-jre-headless python3
 
-      - name: Download Base Telegram APK
+      - name: Write and validate server RSA key
         run: |
-          curl -fL "https://telegram.org" -o base.apk
-          ls -lh base.apk
-          file base.apk
-          SIZE=$(stat -c%s base.apk)
-          if [ "$SIZE" -lt 20000000 ]; then
-            echo "Downloaded file too small: $SIZE bytes"
+          cat > server_pub.pem <<'EOF'
+          -----BEGIN RSA PUBLIC KEY-----
+          MIIBCgKCAQEA0usXXM4lWet0kEjaqIPV92dqEM0a9qnol8j2CaeJlZkLboC+3YS
+          tpglahxoopGap+MGJ+DHGXjDTAWlnZu8IXrvWKFK97bfaphluIMbFwUdUg3QUS1
+          ZOZtnJTljLLGXazdsOfcyTaEhjJlSGZqplhlpx3X4sWbm/qkw6ePTqzkAqea1BPX
+          9XnoAXnMgLxQUvzh15gHNTyDL7hqCCp6WA6YvqSg675IsOvpWoNdZLa+5BhvbInO
+          oM2dHA9j12kUncxqWXOS4aLuv3HeLtpZse+ENGiJ3Ej7ZZgvQ+MzECEDJ21o755K
+          +OZlW/1b130lRjC5RGwmD1k8ftJV7H11hwIDAQAB
+          -----END RSA PUBLIC KEY-----
+          EOF
+          if ! openssl rsa -RSAPublicKey_in -in server_pub.pem -noout 2>/dev/null; then
+            echo "::error::server_pub.pem невалиден (скорее всего ключ скопирован с ошибкой). Перегенерируйте: openssl rsa -in key.pem -RSAPublicKey_out"
             exit 1
           fi
+          echo "RSA key OK"
 
-      - name: Patch HileGram Server, RSA Key & Branding
+      - name: Download valid base APK
         run: |
-          apktool d base.apk -o decoded -f
+          set -uo pipefail
+          found=0
+          for repo in $REPOS; do
+            echo "== $repo"
+            gh api "repos/$repo/releases?per_page=8" \
+              --jq '.[] | select(.draft==false) | .assets[] | select(.name|test("\\.apk$")) | select(.name|test("arm64|universal";"i")) | "\(.id) \(.name)"' \
+              2>/dev/null | head -n 8 > cands.txt || true
+            while read -r id name; do
+              [ -z "${id:-}" ] && continue
+              echo "-> try $name"
+              rm -f base.apk
+              gh api -H "Accept: application/octet-stream" "repos/$repo/releases/assets/$id" > base.apk 2>/dev/null || continue
+              if unzip -tq base.apk >/dev/null 2>&1 && unzip -l base.apk | grep -q 'lib/arm64-v8a/libtmessages'; then
+                echo "VALID: $repo / $name"; found=1; break
+              fi
+            done < cands.txt
+            [ "$found" = 1 ] && break
+          done
+          if [ "$found" != 1 ]; then echo "::error::Не удалось скачать валидный APK"; exit 1; fi
+          ls -lh base.apk
 
-          python3 - << 'PYEOF'
-          import os, glob, re
+      - name: Decode with apktool
+        run: apktool d -s -f base.apk -o app
 
-          HOST = "bore.pub"
-          PORT_HEX = hex(48917)  # 0xbf15
-          MY_PUBKEY = (
-              "-----BEGIN RSA PUBLIC KEY-----\n"
-              "MIIBCgKCAQEA0usXXM4lWet0kEjaqIPV92dqEM0a9qnol8j2CaeJlZkLboC+3YS\n"
-              "tpglahxoopGap+MGJ+DHGXjDTAWlnZu8IXrvWKFK97bfaphluIMbFwUdUg3QUS1\n"
-              "ZOZtnJTljLLGXazdsOfcyTaEhjJlSGZqplhlpx3X4sWbm/qkw6ePTqzkAqea1BPX\n"
-              "9XnoAXnMgLxQUvzh15gHNTyDL7hqCCp6WA6YvqSg675IsOvpWoNdZLa+5BhvbInO\n"
-              "oM2dHA9j12kUncxqWXOS4aLuv3HeLtpZse+ENGiJ3Ej7ZZgvQ+MzECEDJ21o755K\n"
-              "+OZlW/1b130lRjC5RGwmD1k8ftJV7H11hwIDAQAB\n"
-              "-----END RSA PUBLIC KEY-----"
-          ).encode("ascii")
-
-          for xml_path in glob.glob("decoded/res/**/strings.xml", recursive=True):
-              with open(xml_path, "r", encoding="utf-8", errors="ignore") as f:
-                  txt = f.read()
-              txt2 = txt.replace(">Telegram<", ">HileGram<")
-              if txt2 != txt:
-                  with open(xml_path, "w", encoding="utf-8") as f:
-                      f.write(txt2)
-
-          patched_smali = 0
-          for smali_path in glob.glob("decoded/smali*/**/ConnectionsManager.smali", recursive=True):
-              with open(smali_path, "r", encoding="utf-8", errors="ignore") as f:
-                  txt = f.read()
-              new_txt = re.sub(r'"149\.154\.\d+\.\d+"', f'"{HOST}"', txt)
-              new_txt = re.sub(r'const/16 ([vp]\d+), 0x1bb\b', rf'const/16 \1, {PORT_HEX}', new_txt)
-              new_txt = re.sub(r'const ([vp]\d+), 0x1bb\b', rf'const \1, {PORT_HEX}', new_txt)
-              if new_txt != txt:
-                  with open(smali_path, "w", encoding="utf-8") as f:
-                      f.write(new_txt)
-                  patched_smali += 1
-                  print("Patched smali:", smali_path)
-
-          patched_so = 0
-          for so_path in glob.glob("decoded/lib/**/libtmessages*.so", recursive=True):
-              with open(so_path, "rb") as f:
-                  data = f.read()
-              pattern = re.compile(rb"-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----", re.DOTALL)
-              def repl(m):
-                  orig = m.group(0)
-                  if len(MY_PUBKEY) <= len(orig):
-                      return MY_PUBKEY.ljust(len(orig), b"\x00")
-                  return orig
-              new_data, count = pattern.subn(repl, data)
-              if count > 0:
-                  with open(so_path, "wb") as f:
-                      f.write(new_data)
-                  patched_so += count
-                  print(f"Patched {count} RSA keys in {so_path}")
-
-          print(f"Summary: smali files={patched_smali}, so keys={patched_so}")
-          PYEOF
-
-      - name: Rebuild & Sign HileGram APK
+      - name: Patch app name
         run: |
-          apktool b decoded -o unsigned.apk
-          zipalign -p -f 4 unsigned.apk aligned.apk
-          keytool -genkey -v -keystore release.keystore -storepass android -alias hilegram -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=HileGram,O=HileGram,C=RU"
-          apksigner sign --ks release.keystore --ks-pass pass:android --key-pass pass:android --out HileGram.apk aligned.apk
-          ls -lh HileGram.apk
+          grep -rl --include=strings.xml -E 'name="(app_name|AppName|AppNameBeta)"' app/res | while read -r f; do
+            sed -i -E "s#(<string name=\"(app_name|AppName|AppNameBeta)\"[^>]*>)[^<]*#\1${APP_NAME}#" "$f"
+          done
+          grep -rh --include=strings.xml -E 'name="(app_name|AppName)"' app/res/values/ || true
 
-      - name: Upload HileGram APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: HileGram-APK
-          path: HileGram.apk
-
+      - name: Patch native libs (host, port, RSA key)
+        run: |
+          HOST_IP=$(getent ahostsv4 "$SERVER_HOST" | awk 'NR==1{print $1}')
+          [ -z "$HOST_IP" ] && { echo "::error::не резолвится $SERVER_HOST"; exit 1; }
+          echo "$SERVER_HOST -> $HOST_IP"
+          rm -rf app/lib/armeabi-v7a app/lib/x86 app/lib/x86_64
+          export HOST_IP
+          python3 - <<'PY'
+          import re, glob, os, struct, sys
+          ip = os.environ["HOST_IP"].encode()
+          port = int(os.environ["SERVER_PORT"])
+          new_key = b"\n".join(l.strip() for l in open("server_pub.pem","rb").read().strip().splitlines())
+          libs = glob.glob("app/lib/*/libtmessages*.so")
+          if not libs:
+              sys.exit("::error::libtmessages*.so не найден")
+          tot_key = 0
+          for p in libs:
+              d = open(p, "rb").read()
+              # RSA key
+              cnt = {"k": 0}
+              def ksub(m):
+                  old = m.group(0)
+                  if len(new_key) > len(old):
+                      print("WARN: ключ длиннее оригинала, пропуск"); return old
+                  cnt["k"] += 1
+                  return new_key + b"\x00" * (len(old) - len(new_key))
+              d = re.sub(rb"-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----", ksub, d, flags=re.S)
+              # IPv4 addresses
+              ic = {"ok": 0, "skip": 0}
+              def isub(m):
+                  old = m.group(0)
+                  if len(ip) > len(old):
+                      ic["skip"] += 1; return old
+                  ic["ok"] += 1
+                  return ip + b"\x00" * (len(old) - len(ip))
+              d = re.sub(rb"(?
