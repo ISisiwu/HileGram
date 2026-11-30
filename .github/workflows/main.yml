@@ -10,8 +10,8 @@ on:
 
 env:
   APP_NAME: HileGram
-  SERVER_HOST: lwsie-108-165-15-84.run.pinggy-free.link
-  SERVER_PORT: "33191"
+  SERVER_HOST: 127.0.0.1
+  SERVER_PORT: "10443"
   RSA_FILE: server_pub.pem
   APKTOOL_VERSION: "2.10.0"
 
