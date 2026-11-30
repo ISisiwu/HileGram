@@ -3,7 +3,7 @@ name: Build HileGram
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, master]
 
 jobs:
   build:
@@ -23,20 +23,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq apktool apksigner zipalign unzip jq curl openssl openjdk-17-jre-headless python3
 
-      - name: Write and validate server RSA key
+      - name: Validate server RSA key
         run: |
-          cat > server_pub.pem <<'EOF'
-          -----BEGIN RSA PUBLIC KEY-----
-          MIIBCgKCAQEA0usXXM4lWet0kEjaqIPV92dqEM0a9qnol8j2CaeJlZkLboC+3YS
-          tpglahxoopGap+MGJ+DHGXjDTAWlnZu8IXrvWKFK97bfaphluIMbFwUdUg3QUS1
-          ZOZtnJTljLLGXazdsOfcyTaEhjJlSGZqplhlpx3X4sWbm/qkw6ePTqzkAqea1BPX
-          9XnoAXnMgLxQUvzh15gHNTyDL7hqCCp6WA6YvqSg675IsOvpWoNdZLa+5BhvbInO
-          oM2dHA9j12kUncxqWXOS4aLuv3HeLtpZse+ENGiJ3Ej7ZZgvQ+MzECEDJ21o755K
-          +OZlW/1b130lRjC5RGwmD1k8ftJV7H11hwIDAQAB
-          -----END RSA PUBLIC KEY-----
-          EOF
+          if [ ! -f server_pub.pem ]; then
+            echo "::error::Нет файла server_pub.pem в корне репозитория"
+            exit 1
+          fi
+          tr -d '\r' < server_pub.pem > k.pem && mv k.pem server_pub.pem
           if ! openssl rsa -RSAPublicKey_in -in server_pub.pem -noout 2>/dev/null; then
-            echo "::error::server_pub.pem невалиден (скорее всего ключ скопирован с ошибкой). Перегенерируйте: openssl rsa -in key.pem -RSAPublicKey_out"
+            echo "::error::server_pub.pem невалиден. Получите ключ командой: openssl rsa -in key.pem -RSAPublicKey_out"
             exit 1
           fi
           echo "RSA key OK"
@@ -92,7 +87,6 @@ jobs:
           tot_key = 0
           for p in libs:
               d = open(p, "rb").read()
-              # RSA key
               cnt = {"k": 0}
               def ksub(m):
                   old = m.group(0)
@@ -101,7 +95,6 @@ jobs:
                   cnt["k"] += 1
                   return new_key + b"\x00" * (len(old) - len(new_key))
               d = re.sub(rb"-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----", ksub, d, flags=re.S)
-              # IPv4 addresses
               ic = {"ok": 0, "skip": 0}
               def isub(m):
                   old = m.group(0)
@@ -109,4 +102,35 @@ jobs:
                       ic["skip"] += 1; return old
                   ic["ok"] += 1
                   return ip + b"\x00" * (len(old) - len(ip))
-              d = re.sub(rb"(?
+              d = re.sub(rb"(?<![\d.])(?:149\.154|91\.108|95\.161)\.\d{1,3}\.\d{1,3}(?![\d.])", isub, d)
+              pc = {"n": 0}
+              if "arm64" in p:
+                  def psub(m):
+                      if m.start() % 4: return m.group(0)
+                      rd = m.group(0)[0] & 0x1f
+                      pc["n"] += 1
+                      return struct.pack("<I", 0x52800000 | (port << 5) | rd)
+                  d = re.sub(rb"[\x60-\x7f]\x37\x80\x52", psub, d)
+              open(p, "wb").write(d)
+              print(f"{p}: key={cnt['k']} ip_ok={ic['ok']} ip_skipped(too long)={ic['skip']} port_patches={pc['n']}")
+              tot_key += cnt["k"]
+          if tot_key == 0:
+              sys.exit("::error::RSA-ключ в .so не найден/не заменён")
+          PY
+
+      - name: Rebuild, align, sign
+        run: |
+          mkdir -p out
+          apktool b app -o out/unsigned.apk --use-aapt2
+          zipalign -f -p 4 out/unsigned.apk out/aligned.apk
+          keytool -genkeypair -keystore out/ks.jks -storepass android -keypass android \
+            -alias hile -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=HileGram"
+          apksigner sign --ks out/ks.jks --ks-pass pass:android --key-pass pass:android \
+            --ks-key-alias hile --out out/HileGram.apk out/aligned.apk
+          apksigner verify -v out/HileGram.apk | head -n 5
+          ls -lh out/HileGram.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HileGram
+          path: out/HileGram.apk
