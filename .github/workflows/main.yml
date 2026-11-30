@@ -4,33 +4,37 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths:
+      - "server_pub.pem"
+      - ".github/workflows/main.yml"
 
 env:
   APP_NAME: HileGram
   SERVER_HOST: bore.pub
   SERVER_PORT: "48917"
   # SERVER_IP: ""   # можно задать вручную, если автоматический резолв не нужен
+  RSA_FILE: server_pub.pem
   APKTOOL_VERSION: "2.10.0"
-  RSA_PEM: |
-    -----BEGIN RSA PUBLIC KEY-----
-    MIIBCgKCAQEA0usXXM4lWet0kEjaqIPV92dqEM0a9qnol8j2CaeJlZkLboC+3YS
-    tpglahxoopGap+MGJ+DHGXjDTAWlnZu8IXrvWKFK97bfaphluIMbFwUdUg3QUS1
-    ZOZtnJTljLLGXazdsOfcyTaEhjJlSGZqplhlpx3X4sWbm/qkw6ePTqzkAqea1BPX
-    9XnoAXnMgLxQUvzh15gHNTyDL7hqCCp6WA6YvqSg675IsOvpWoNdZLa+5BhvbInO
-    oM2dHA9j12kUncxqWXOS4aLuv3HeLtpZse+ENGiJ3Ej7ZZgvQ+MzECEDJ21o755K
-    +OZlW/1b130lRjC5RGwmD1k8ftJV7H11hwIDAQAB
-    -----END RSA PUBLIC KEY-----
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v4
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Validate RSA key
+        run: |
+          set -e
+          test -s "$RSA_FILE" || { echo "::error::Нет файла $RSA_FILE в корне репозитория"; exit 1; }
+          openssl rsa -RSAPublicKey_in -in "$RSA_FILE" -noout -text | head -n 1
+          openssl rsa -RSAPublicKey_in -in "$RSA_FILE" -noout -text | grep -q "2048 bit"
 
       - name: Tools (apktool jar + build-tools)
         run: |
@@ -132,76 +136,10 @@ jobs:
                   open(f, "w", encoding="utf-8").write(s2); n += 1
           print("strings.xml patched:", n)
 
-          # --- 2. RSA-ключ (перепаковка в 64 символа/строка, как в оригинале)
-          body = "".join(l.strip() for l in os.environ["RSA_PEM"].splitlines()
+          # --- 2. RSA-ключ из файла (перепаковка в 64 символа/строка, как в оригинале)
+          raw = open(os.environ["RSA_FILE"], encoding="utf-8").read()
+          body = "".join(l.strip() for l in raw.splitlines()
                          if l.strip() and "-----" not in l)
           der = base64.b64decode(body, validate=True)
-          assert der[:2] == b"\x30\x82", "это не PKCS#1 RSAPublicKey"
-          lines = [body[i:i+64] for i in range(0, len(body), 64)]
-          new_pem = ("-----BEGIN RSA PUBLIC KEY-----\n" + "\n".join(lines) +
-                     "\n-----END RSA PUBLIC KEY-----").encode()
-          pem_re = re.compile(rb"-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----", re.S)
-          ip_re = re.compile(rb"(?<![0-9.])(?:149\.154\.\d{1,3}\.\d{1,3}|91\.108\.\d{1,3}\.\d{1,3}|95\.161\.\d{1,3}\.\d{1,3})(?=\x00)")
-          MOV = 443 << 5
-
-          tot_keys = tot_ips = tot_skip = tot_ports = 0
-          for so in glob.glob("out/lib/arm64-v8a/*.so"):
-              data = open(so, "rb").read()
-              if not pem_re.search(data):
-                  continue
-              print("native lib:", so)
-
-              def rep_key(m):
-                  old = m.group(0)
-                  if len(new_pem) > len(old):
-                      sys.exit(f"::error::новый ключ ({len(new_pem)}) длиннее старого ({len(old)})")
-                  return new_pem + b"\x00" * (len(old) - len(new_pem))
-              data, k = pem_re.subn(rep_key, data)
-              tot_keys += k
-
-              skipped = []
-              def rep_ip(m):
-                  old = m.group(0)
-                  if len(ipb) > len(old):
-                      skipped.append(old); return old
-                  return ipb + b"\x00" * (len(old) - len(ipb))
-              data, i = ip_re.subn(rep_ip, data)
-              tot_ips += i - len(skipped); tot_skip += len(skipped)
-
-              # порт: arm64 MOVZ Wd/Xd, #443 -> #port
-              b = bytearray(data)
-              for off in range(0, len(b) - 3, 4):
-                  w = struct.unpack_from("<I", b, off)[0]
-                  if (w & 0xFFFFFFE0) in (0x52800000 | MOV, 0xD2800000 | MOV):
-                      struct.pack_into("<I", b, off, (w & ~(0xFFFF << 5)) | (port << 5))
-                      tot_ports += 1
-              open(so, "wb").write(bytes(b))
-
-          print(f"keys={tot_keys} ips_patched={tot_ips} ips_too_short={tot_skip} port_insns={tot_ports}")
-          if tot_keys == 0:
-              sys.exit("::error::RSA-ключ не найден в libtmessages (клиент хранит его иначе)")
-          if tot_ips == 0:
-              print("::warning::ни один стартовый IP не пропатчен (IP длиннее строк DC)")
-          if tot_ports == 0:
-              print("::warning::инструкции с портом 443 не найдены")
-          PY
-          python3 patch.py
-
-      - name: Rebuild, zipalign, sign
-        run: |
-          set -e
-          java -jar apktool.jar b out -o rebuilt.apk
-          "$BT/zipalign" -p -f 4 rebuilt.apk aligned.apk
-          keytool -genkeypair -keystore ks.jks -alias hile -keyalg RSA -keysize 2048 \
-            -validity 10000 -storepass android -keypass android -dname "CN=HileGram"
-          "$BT/apksigner" sign --ks ks.jks --ks-key-alias hile \
-            --ks-pass pass:android --key-pass pass:android \
-            --out HileGram.apk aligned.apk
-          "$BT/apksigner" verify -v HileGram.apk | head -n 5
-          ls -lh HileGram.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: HileGram
-          path: HileGram.apk
-          if-no-files-found: error
+          assert der[:4] == b"\x30\x82\x01\x0a", "это не PKCS#1 RSAPublicKey 2048"
+          assert len
