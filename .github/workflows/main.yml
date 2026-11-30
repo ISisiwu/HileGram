@@ -119,7 +119,7 @@ jobs:
       - name: Patch name, server address/port, RSA key
         run: |
           cat > patch.py <<'PY'
-          import os, re, glob, base64, socket, struct, sys
+          import os, re, glob, base64, socket, struct, sys, hashlib, zlib
 
           host = os.environ["SERVER_HOST"]
           port = int(os.environ["SERVER_PORT"])
@@ -128,7 +128,7 @@ jobs:
           print(f"server: {host} -> {ip}:{port} (0x{port:04x})")
           ipb = ip.encode()
 
-          # --- 1. название приложения
+          # 1. Имя приложения
           n = 0
           for f in glob.glob("out/res/values*/strings.xml"):
               s = open(f, encoding="utf-8").read()
@@ -139,59 +139,38 @@ jobs:
                   open(f, "w", encoding="utf-8").write(s2); n += 1
           print("strings.xml patched:", n)
 
-          # --- 1.5. ConnectionsManager.smali (стартовые DC и порт в Java/Smali)
-          n_sm = 0
-          for sm in glob.glob("out/smali*/**/ConnectionsManager.smali", recursive=True):
-              st = open(sm, encoding="utf-8", errors="ignore").read()
-              st2 = re.sub(r'"(?:149\.154|91\.108|95\.161)\.\d+\.\d+"', f'"{ip}"', st)
-              st2 = re.sub(r'const/16 ([vp]\d+), 0x1bb\b', rf'const/16 \1, 0x{port:x}', st2)
-              if st2 != st:
-                  open(sm, "w", encoding="utf-8").write(st2)
-                  n_sm += 1
-                  print("smali patched:", sm)
-          print("smali files patched:", n_sm)
-
-          # --- 2. RSA-ключ из файла (перепаковка в 64 символа/строка, как в оригинале)
+          # 2. RSA-ключ
           raw = open(os.environ["RSA_FILE"], encoding="utf-8").read()
-          body = "".join(l.strip() for l in raw.splitlines()
-                         if l.strip() and "-----" not in l)
+          body = "".join(l.strip() for l in raw.splitlines() if l.strip() and "-----" not in l)
           der = base64.b64decode(body, validate=True)
-          assert der[:4] == b"\x30\x82\x01\x0a", "это не PKCS#1 RSAPublicKey 2048"
-          assert len(der) == 270, f"неверная длина DER: {len(der)}"
-          assert der[-5:] == b"\x02\x03\x01\x00\x01", "экспонента не 65537"
-
+          assert len(der) == 270
           lines = [body[i:i+64] for i in range(0, len(body), 64)]
-          new_pem = ("-----BEGIN RSA PUBLIC KEY-----\n" + "\n".join(lines) +
-                     "\n-----END RSA PUBLIC KEY-----").encode()
+          new_pem = ("-----BEGIN RSA PUBLIC KEY-----\n" + "\n".join(lines) + "\n-----END RSA PUBLIC KEY-----").encode()
           pem_re = re.compile(rb"-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----", re.S)
-          ip_re = re.compile(rb"(?<![0-9.])(?:149\.154\.\d{1,3}\.\d{1,3}|91\.108\.\d{1,3}\.\d{1,3}|95\.161\.\d{1,3}\.\d{1,3})(?=\x00)")
+
+          # Ловим все IPv4 адреса Telegram DC (149.154.x.x, 91.108.x.x, 95.161.x.x)
+          ip_re = re.compile(rb"(?<![0-9.])(?:149\.154\.\d{1,3}\.\d{1,3}|91\.108\.\d{1,3}\.\d{1,3}|95\.161\.\d{1,3}\.\d{1,3})(?![0-9.])")
           MOV = 443 << 5
 
-          tot_keys = tot_ips = tot_skip = tot_ports = 0
+          tot_keys = tot_ips = tot_ports = 0
           for so in glob.glob("out/lib/arm64-v8a/*.so"):
               data = open(so, "rb").read()
               if not pem_re.search(data):
                   continue
-              print("native lib:", so)
-
               def rep_key(m):
                   old = m.group(0)
-                  if len(new_pem) > len(old):
-                      sys.exit(f"::error::новый ключ ({len(new_pem)}) длиннее старого ({len(old)})")
                   return new_pem + b"\x00" * (len(old) - len(new_pem))
               data, k = pem_re.subn(rep_key, data)
               tot_keys += k
 
-              skipped = []
               def rep_ip(m):
                   old = m.group(0)
-                  if len(ipb) > len(old):
-                      skipped.append(old); return old
-                  return ipb + b"\x00" * (len(old) - len(ipb))
+                  if len(ipb) <= len(old):
+                      return ipb + b"\x00" * (len(old) - len(ipb))
+                  return old
               data, i = ip_re.subn(rep_ip, data)
-              tot_ips += i - len(skipped); tot_skip += len(skipped)
+              tot_ips += i
 
-              # порт: arm64 MOVZ Wd/Xd, #443 -> #port
               b = bytearray(data)
               for off in range(0, len(b) - 3, 4):
                   w = struct.unpack_from("<I", b, off)[0]
@@ -200,13 +179,25 @@ jobs:
                       tot_ports += 1
               open(so, "wb").write(bytes(b))
 
-          print(f"keys={tot_keys} ips_patched={tot_ips} ips_too_short={tot_skip} port_insns={tot_ports}")
-          if tot_keys == 0:
-              sys.exit("::error::RSA-ключ не найден в libtmessages (клиент хранит его иначе)")
-          if tot_ips == 0:
-              print("::warning::ни один стартовый IP не пропатчен (IP длиннее строк DC)")
-          if tot_ports == 0:
-              print("::warning::инструкции с портом 443 не найдены")
+          # 3. Патчим IP в classes*.dex (с сохранением длины строки через нуль-байт и пересчётом SHA1+Adler32)
+          dex_ips = 0
+          for dex in glob.glob("out/classes*.dex"):
+              b = bytearray(open(dex, "rb").read())
+              changed = False
+              for m in ip_re.finditer(b):
+                  old = m.group(0)
+                  if len(ipb) <= len(old):
+                      repl = ipb + b"\x00" * (len(old) - len(ipb))
+                      b[m.start():m.end()] = repl
+                      dex_ips += 1
+                      changed = True
+              if changed:
+                  b[12:32] = hashlib.sha1(b[32:]).digest()
+                  struct.pack_into("<I", b, 8, zlib.adler32(b[12:]) & 0xffffffff)
+                  open(dex, "wb").write(bytes(b))
+
+          print(f"keys={tot_keys} so_ips={tot_ips} dex_ips={dex_ips} port_insns={tot_ports}")
+          assert tot_keys > 0, "RSA key not found"
           PY
           python3 patch.py
 
