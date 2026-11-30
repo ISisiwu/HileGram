@@ -12,7 +12,7 @@ env:
   APP_NAME: HileGram
   SERVER_HOST: 127.0.0.1
   SERVER_PORT: "10443"
-  SERVER_IP: "127.0.0.1"
+  # SERVER_IP: ""   # можно задать вручную, если автоматический резолв не нужен
   RSA_FILE: server_pub.pem
   APKTOOL_VERSION: "2.10.0"
 
@@ -40,7 +40,7 @@ jobs:
         run: |
           set -e
           curl -fsSL -o apktool.jar \
-            "https://github.com{APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
+            "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           echo "BT=$BT" >> "$GITHUB_ENV"
           ls "$BT/zipalign" "$BT/apksigner"
@@ -72,7 +72,7 @@ jobs:
             echo "::group::$repo"
             json=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
-              "https://github.com") || { echo "API fail"; echo "::endgroup::"; continue; }
+              "https://api.github.com/repos/$repo/releases?per_page=8") || { echo "API fail"; echo "::endgroup::"; continue; }
 
             while IFS=$'\t' read -r score url; do
               echo "try: $url"
@@ -87,11 +87,9 @@ jobs:
               fi
             done < <(echo "$json" | jq -r '
               .[] | select(.draft==false) | .assets[]
-
               | select(.name|test("\\.apk$";"i"))
               | select(.name|test("x86|armeabi|v7a|arm32|armv7|debug";"i")|not)
               | select(.size > 20000000)
-
               | [ (if (.name|test("arm64|aarch64|v8a";"i")) then 0
                    elif (.name|test("universal";"i")) then 1 else 2 end),
                   .browser_download_url ] | @tsv' | sort -s -n -k1,1 | head -n 6)
@@ -102,7 +100,7 @@ jobs:
           if [ "$found" != 1 ]; then
             echo "Fallback: telegram.org"
             curl -fL --retry 3 -A "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36" \
-              -o base.apk https://telegram.org || true
+              -o base.apk https://telegram.org/dl/android/apk || true
             is_valid base.apk && found=1
           fi
 
@@ -146,7 +144,6 @@ jobs:
           assert der[:4] == b"\x30\x82\x01\x0a", "это не PKCS#1 RSAPublicKey 2048"
           assert len(der) == 270, f"неверная длина DER: {len(der)}"
           assert der[-5:] == b"\x02\x03\x01\x00\x01", "экспонента не 65537"
-
           lines = [body[i:i+64] for i in range(0, len(body), 64)]
           new_pem = ("-----BEGIN RSA PUBLIC KEY-----\n" + "\n".join(lines) +
                      "\n-----END RSA PUBLIC KEY-----").encode()
@@ -181,7 +178,7 @@ jobs:
               # порт: arm64 MOVZ Wd/Xd, #443 -> #port
               b = bytearray(data)
               for off in range(0, len(b) - 3, 4):
-                  w = struct.unpack("<I", b, off)[0]
+                  w = struct.unpack_from("<I", b, off)[0]
                   if (w & 0xFFFFFFE0) in (0x52800000 | MOV, 0xD2800000 | MOV):
                       struct.pack_into("<I", b, off, (w & ~(0xFFFF << 5)) | (port << 5))
                       tot_ports += 1
@@ -204,7 +201,7 @@ jobs:
           "$BT/zipalign" -p -f 4 rebuilt.apk aligned.apk
           keytool -genkeypair -keystore ks.jks -alias hile -keyalg RSA -keysize 2048 \
             -validity 10000 -storepass android -keypass android -dname "CN=HileGram"
-          "$BT/apksigner" sign --ks ks.jks --ks-alias hile \
+          "$BT/apksigner" sign --ks ks.jks --ks-key-alias hile \
             --ks-pass pass:android --key-pass pass:android \
             --out HileGram.apk aligned.apk
           "$BT/apksigner" verify -v HileGram.apk | head -n 5
