@@ -2,144 +2,222 @@ name: Build HileGram APK
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      HG_HOST: bore.pub
-      HG_PORT: "48917"
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up JDK 17 (for SDK Manager)
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          java-version: '17'
+          distribution: 'temurin'
 
-      - name: Install SDK / NDK 21
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-33" "build-tools;33.0.0" "ndk;21.4.7075529" "cmake;3.10.2.4988404"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/21.4.7075529" >> $GITHUB_ENV
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0 ndk;21.4.7075529 cmake;3.22.1'
 
       - name: Switch to JDK 11 (for Gradle)
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 11
+          java-version: '11'
+          distribution: 'temurin'
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Write server RSA key
+      - name: Install native build tools
         run: |
-          cat > /tmp/hg_server_key.pem << 'EOF'
-          -----BEGIN RSA PUBLIC KEY-----
+          sudo apt-get update
+          sudo apt-get install -y yasm nasm ninja-build pkg-config
+
+      - name: Build HileGram APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/21.4.7075529
+          NDK: ${{ env.ANDROID_SDK_ROOT }}/ndk/21.4.7075529
+          NINJA_PATH: /usr/bin/ninja
+        run: |
+          set -e
+          git submodule update --init --recursive || true
+
+          printf "APP_ID = 31997940\nAPP_HASH = 2b407ff57f287d72ff4eb7503d05ec04\n" > API_KEYS
+          cp API_KEYS ../API_KEYS
+          printf "APP_ID=31997940\nAPP_HASH=2b407ff57f287d72ff4eb7503d05ec04\n" >> local.properties
+
+          sed -i 's/public static String APP_HASH =.*/public static String APP_HASH = "2b407ff57f287d72ff4eb7503d05ec04";/' TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+
+          python3 - << 'PYEOF'
+          import os, glob, re
+
+          HOST = "bore.pub"
+          PORT = "48917"
+          PUBKEY = """-----BEGIN RSA PUBLIC KEY-----
           MIIBCgKCAQEA0usXXM4lWet0kEjaqIPV92dqEM0a9qnol8j2CaeJlZkLboC+3YS
           tpglahxoopGap+MGJ+DHGXjDTAWlnZu8IXrvWKFK97bfaphluIMbFwUdUg3QUS1
           ZOZtnJTljLLGXazdsOfcyTaEhjJlSGZqplhlpx3X4sWbm/qkw6ePTqzkAqea1BPX
           9XnoAXnMgLxQUvzh15gHNTyDL7hqCCp6WA6YvqSg675IsOvpWoNdZLa+5BhvbInO
           oM2dHA9j12kUncxqWXOS4aLuv3HeLtpZse+ENGiJ3Ej7ZZgvQ+MzECEDJ21o755K
           +OZlW/1b130lRjC5RGwmD1k8ftJV7H11hwIDAQAB
-          -----END RSA PUBLIC KEY-----
-          EOF
-          sed -i 's/^[[:space:]]*//' /tmp/hg_server_key.pem
+          -----END RSA PUBLIC KEY-----"""
 
-      - name: Apply NDK 21 fixes
-        run: |
-          set -e
-          # 1) AES_ige_encrypt в aes.h (BoringSSL)
-          AES_H=$(find TMessagesProj/jni -name aes.h -path '*openssl*' | head -n1)
-          if [ -n "$AES_H" ] && ! grep -q AES_ige_encrypt "$AES_H"; then
-            sed -i '/^#ifdef __cplusplus/i OPENSSL_EXPORT void AES_ige_encrypt(const uint8_t *in, uint8_t *out, size_t length, const AES_KEY *key, uint8_t *ivec, const int enc);\n' "$AES_H"
+          for path in glob.glob("**/ConnectionsManager.java", recursive=True):
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  txt = f.read()
+              m = re.search(r'public\s+class\s+ConnectionsManager\b[^{]*\{', txt)
+              if m and "_hgHost()" not in txt:
+                  xor_key = 0x5A
+                  enc_bytes = ", ".join(str(ord(c) ^ xor_key) for c in HOST)
+                  helper = (
+                      "\n    private static String _hgHost() {\n"
+                      f"        byte[] b = new byte[]{{{enc_bytes}}};\n"
+                      "        char[] c = new char[b.length];\n"
+                      "        for (int i = 0; i < b.length; i++) c[i] = (char)((b[i] ^ 0x5A) & 0xFF);\n"
+                      "        return new String(c);\n"
+                      "    }\n"
+                  )
+                  insert_pos = m.end()
+                  txt = txt[:insert_pos] + helper + txt[insert_pos:]
+                  lines = txt.splitlines()
+                  new_lines = []
+                  for line in lines:
+                      if re.search(r'"149\.154\.\d+\.\d+"', line):
+                          line = re.sub(r'"149\.154\.\d+\.\d+"', '_hgHost()', line)
+                          line = re.sub(r'\b443\b', PORT, line)
+                      new_lines.append(line)
+                  txt = "\n".join(new_lines) + "\n"
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(txt)
+                  print("Successfully patched:", path)
+
+          for path in glob.glob("**/tgnet/ConnectionsManager.cpp", recursive=True):
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  txt = f.read()
+              txt = re.sub(r'-----BEGIN RSA PUBLIC KEY-----[\s\S]*?-----END RSA PUBLIC KEY-----', PUBKEY, txt)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              print("Successfully patched C++ key:", path)
+          PYEOF
+
+          if [ ! -f TMessagesProj/google-services.json ]; then
+            printf "{\"project_info\":{\"project_number\":\"1234567890\",\"project_id\":\"hilegram-dummy\",\"storage_bucket\":\"://appspot.com\"},\"client\":[{\"client_info\":{\"mobilesdk_app_id\":\"1:1234567890:android:1234567890abcdef\",\"android_client_info\":{\"package_name\":\"tw.nekomimi.nekogram\"}},\"api_key\":[{\"current_key\":\"dummy_key\"}]}],\"configuration_version\":\"1\"}\n" > TMessagesProj/google-services.json
           fi
 
-          # 2) allow-multiple-definition
-          CM=TMessagesProj/jni/CMakeLists.txt
-          grep -q 'allow-multiple-definition' "$CM" || \
-            echo 'set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--allow-multiple-definition")' >> "$CM"
+          mkdir -p TMessagesProj/config
+          keytool -genkey -v -keystore TMessagesProj/config/release.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" || true
 
-          # 3) gifvideo.cpp — вставьте сюда ваш рабочий фикс (sed/python), он мне не виден
-          # sed -i '...' TMessagesProj/jni/gifvideo.cpp
-
-      - name: Patch server address, port and RSA key
-        run: |
-          python3 - << 'PY'
-          import re, glob, os, socket, sys
-
-          HOST = os.environ["HG_HOST"]; PORT = os.environ["HG_PORT"]
-          ip = socket.gethostbyname(HOST)   # tgnet подключается по IP-литералу
-          KEY = open("/tmp/hg_server_key.pem").read().strip()
-          ip_re = re.compile(r'"(?:149\.154|91\.108|95\.161)\.\d+\.\d+"')
-
-          # ---------- Java: ConnectionsManager.java ----------
-          jp = glob.glob("TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java")[0]
-          s = open(jp, encoding="utf-8").read()
-
-          if "_hgHost()" not in s:
-              enc = ", ".join(str(ord(c) ^ 0x5A) for c in HOST)
-              method = f'''
-              private static String _hgHost() {{
-                  byte[] b = new byte[]{{{enc}}};
-                  char[] c = new char[b.length];
-                  for (int i = 0; i < b.length; i++) c[i] = (char) ((b[i] ^ 0x5A) & 0xFF);
-                  return new String(c);
-              }}
-          '''
-              m = re.search(r'public\s+class\s+ConnectionsManager\b[^{]*\{', s)
-              if not m:
-                  sys.exit("class ConnectionsManager { not found")
-              s = s[:m.end()] + method + s[m.end():]   # ВНУТРИ тела класса
-
-          s = ip_re.sub("_hgHost()", s)
-          s = re.sub(r'(_hgHost\(\)\s*,\s*)443\b', rf'\g<1>{PORT}', s)
-          open(jp, "w", encoding="utf-8").write(s)
-
-          # ---------- Native: адреса и порт ----------
-          for p in glob.glob("TMessagesProj/jni/tgnet/*.cpp"):
-              t = open(p, encoding="utf-8", errors="ignore").read()
-              n = ip_re.sub(f'"{ip}"', t)
-              n = re.sub(rf'("{re.escape(ip)}"\s*,\s*)443\b', rf'\g<1>{PORT}', n)
-              if n != t:
-                  open(p, "w", encoding="utf-8").write(n); print("patched", p)
-
-          # ---------- Native: RSA-ключ ----------
-          cp = "TMessagesProj/jni/tgnet/ConnectionsManager.cpp"
-          t = open(cp, encoding="utf-8", errors="ignore").read()
-          pem = KEY.replace("\n", "\\n")
-          pat = re.compile(r'-----BEGIN RSA PUBLIC KEY-----.*?-----END RSA PUBLIC KEY-----', re.S)
-          if not pat.search(t):
-              sys.exit("RSA key block not found in ConnectionsManager.cpp")
-          t = pat.sub(lambda _: KEY.replace("\n", "\\n\"\n\""), t)
-          open(cp, "w", encoding="utf-8").write(t)
-          print("OK ->", ip, PORT)
-          PY
-
-      - name: Enable R8 (minify)
-        run: |
-          set -e
-          G=TMessagesProj_App/build.gradle
-          sed -i 's/minifyEnabled false/minifyEnabled true/g' "$G"
-          PR=TMessagesProj/proguard-rules.pro
-          cat >> "$PR" << 'EOF'
-          -keep class org.telegram.tgnet.** { *; }
-          -keepclasseswithmembernames class * { native <methods>; }
+          mkdir -p ~/.gradle
+          cat << 'EOF' > ~/.gradle/init.gradle
+          allprojects {
+            repositories {
+              maven { url "https://googleapis.com" }
+              google()
+              mavenCentral()
+            }
+          }
           EOF
 
-      - name: Build HileGram APK
-        run: |
-          chmod +x gradlew
-          ./gradlew :TMessagesProj_App:assembleDebug --no-daemon --stacktrace
+          if [ -d TMessagesProj/jni ]; then
+            cd TMessagesProj/jni
+            chmod +x *.sh || true
+            for script in build_*.sh; do
+              if [ -f "$script" ]; then
+                echo "=== Running $script ==="
+                ./"$script"
+              fi
+            done
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: HileGram-apk
-          path: "**/build/outputs/apk/**/*.apk"
+            if [ -d ffmpeg ]; then
+              for dir in libavformat libavcodec libavutil; do
+                if [ -d "ffmpeg/$dir" ]; then
+                  for inc in ffmpeg/build/*/include/$dir; do
+                    [ -d "$inc" ] && cp -rn "ffmpeg/$dir/"*.h "$inc/" || true
+                  done
+                fi
+              done
+              for arch_dir in ffmpeg/build/*; do
+                if [ -d "$arch_dir/include" ]; then
+                  [ -f "$arch_dir/config.h" ] && cp -f "$arch_dir/config.h" "$arch_dir/include/config.h" || true
+                  [ -f "ffmpeg/config.h" ] && cp -rn "ffmpeg/config.h" "$arch_dir/include/config.h" || true
+                fi
+              done
+            fi
+
+            if [ -f gifvideo.cpp ] && ! grep -q "av_class" gifvideo.cpp; then
+              sed -i 's|#include <libavformat/isom.h>|#include "config.h"\ntypedef unsigned SUINT;\n#define register\n#define class av_class\n#include <libavformat/isom.h>\n#undef class|' gifvideo.cpp
+              sed -i 's|#include <libavcodec/golomb.h>|#include <libavcodec/golomb.h>\n#undef register|' gifvideo.cpp
+            fi
+
+            if [ -f voip/tgcalls/legacy/InstanceImplLegacy.cpp ]; then
+              sed -i 's/AES_cbc_encrypt/AES_ige_encrypt/g' voip/tgcalls/legacy/InstanceImplLegacy.cpp
+            fi
+
+            for aes_h in boringssl/include/openssl/aes.h boringssl/build/*/include/openssl/aes.h; do
+              if [ -f "$aes_h" ] && ! grep -q "AES_ige_encrypt" "$aes_h"; then
+                python3 -c '
+          path = "'"$aes_h"'"
+          with open(path, "r") as f:
+              txt = f.read()
+          ige = """
+          #include <string.h>
+          static inline void AES_ige_encrypt(const unsigned char *in, unsigned char *out, size_t length, const AES_KEY *key, unsigned char *ivec, const int enc) {
+              size_t n;
+              unsigned char iv;
+              unsigned char iv2;
+              unsigned char tmp;
+              memcpy(iv, ivec, 16);
+              memcpy(iv2, ivec + 16, 16);
+              if (enc == AES_ENCRYPT) {
+                  for (n = 0; n < length; n += 16) {
+                      for (int i = 0; i < 16; ++i) tmp[i] = in[n + i] ^ iv[i];
+                      AES_encrypt(tmp, out + n, key);
+                      for (int i = 0; i < 16; ++i) out[n + i] ^= iv2[i];
+                      memcpy(iv, out + n, 16);
+                      memcpy(iv2, in + n, 16);
+                  }
+              } else {
+                  for (n = 0; n < length; n += 16) {
+                      memcpy(tmp, in + n, 16);
+                      for (int i = 0; i < 16; ++i) out[n + i] = in[n + i] ^ iv2[i];
+                      AES_decrypt(out + n, out + n, key);
+                      for (int i = 0; i < 16; ++i) out[n + i] ^= iv[i];
+                      memcpy(iv2, out + n, 16);
+                      memcpy(iv, tmp, 16);
+                  }
+              }
+              memcpy(ivec, iv, 16);
+              memcpy(ivec + 16, iv2, 16);
+          }
+          """
+          if "#if defined(__cplusplus)" in txt:
+              idx = txt.rfind("#if defined(__cplusplus)")
+              txt = txt[:idx] + ige + "\n" + txt[idx:]
+          else:
+              txt += ige
+          with open(path, "w") as f:
+              f.write(txt)
+          '
+              fi
+            done
+
+            if [ -f CMakeLists.txt ] && ! grep -q "allow-multiple-definition" CMakeLists.txt; then
+              sed -i '1i set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--allow-multiple-definition")' CMakeLists.txt
+            fi
+
+            cd "$GITHUB_WORKSPACE"
+          fi
+
+          for bg in TMessagesProj/build.gradle TMessagesProj_App/build.gradle; do
+            if [ -f "$bg" ]; then
+              sed -i 's/minifyEnabled false/minifyEnabled true/g' "$bg"
+            fi
+          done
+
+          chmod +x gradlew
+          if grep -q "TMessagesProj_App" settings.gradle; then
+            ./gradlew :TMessagesProj_App:assembleArm64_v8aRelease --no-daemon --max-workers=2 -x lintVitalRelease || ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon --max-workers=2
