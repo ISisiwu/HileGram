@@ -221,3 +221,4 @@ jobs:
           chmod +x gradlew
           if grep -q "TMessagesProj_App" settings.gradle; then
             ./gradlew :TMessagesProj_App:assembleArm64_v8aRelease --no-daemon --max-workers=2 -x lintVitalRelease || ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon --max-workers=2
+          else
